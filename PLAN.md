@@ -18,6 +18,7 @@ I would separate the product into surfaces first, because the same replay signal
 - **Debtor dispute page** — high severity when a user cannot submit a dispute, cannot understand why submission is blocked, or abandons after trying.
 - **Client case management** — medium to high severity when a client action appears to work but the case state does not change.
 - **Client reports/imports** — medium severity unless it blocks recovery work, hides critical reporting, or breaks imports.
+- **Marketing/public pages** — separate or exclude from this detector, so browsing behavior does not pollute debtor/client product signals.
 
 ## Signals I Would Start From
 
@@ -52,22 +53,13 @@ Abandonment alone is not a bug. A client who opens a case, reads it, and leaves 
 
 This is the direction I would build, not a finished spec. Every step depends on the answers below, especially which semantic events and backend state transitions actually exist.
 
-1. **Normalize sessions by surface and persona.** Split debtor payment, debtor dispute, client case management, and client reports/imports.
-2. **Extract important interaction windows.** Look at the 30-90 seconds around pay, submit dispute, update case, import, or export actions.
-3. **Score friction plus outcome.** Combine repeated clicks, inferred dead clicks, errors, pauses, loops, or abandonment with whether the expected route, event, UI state, or backend state happened.
-4. **Compare with healthy sessions.** If successful sessions show a clear next state and suspicious sessions do not, confidence increases.
-5. **Cluster repeated patterns.** Repeated similar friction becomes a stronger product bug candidate; single catastrophic failures still get flagged.
+1. Split sessions by surface and persona, then inspect the 30-90 seconds around important actions: pay, submit dispute, update case, import, or export.
+2. Score friction plus outcome: repeated clicks, inferred dead interactions, errors, loops, or abandonment only matter when the expected route, event, UI state, or backend state is missing.
+3. Compare against healthy sessions and cluster repeated patterns. Repetition raises confidence, but a single catastrophic 404 or unhandled exception still gets flagged.
 
 ## Finding Output
 
-Each finding should be small enough for a product engineer to inspect quickly:
-
-- affected surface
-- severity
-- signal or signals that fired
-- one-line reason
-- short event sequence and replay link
-- confidence
+Each finding should be small enough for a product engineer to inspect quickly: surface, severity, signal fired, one-line reason, short event sequence plus replay link, and confidence.
 
 Example output:
 
@@ -115,10 +107,10 @@ Debtor payment and dispute sessions can include sensitive data, including invoic
    - Default assumption if unanswered: use route changes, semantic events, and successful-session baselines as proxies.
    - What changes if answered: if safe joining is available, confidence improves; if not, findings need clearer uncertainty labels.
 
-5. **What is the false-positive tolerance, and who acts on a flag?**
+5. **What is the false-positive tolerance, and how can we backtest it?**
    - Why it matters: a replay detector dies from alert fatigue if it flags every noisy session.
-   - Default assumption if unanswered: tune for high precision, and only flag when a friction signal and missing expected state line up.
-   - What changes if answered: if a human triages a daily digest, thresholds can be broader; if it pages engineers, thresholds must be stricter.
+   - Default assumption if unanswered: tune for high precision, then compare against a small reviewed set of past replay findings before alerting.
+   - What changes if answered: triage feedback or labeled examples let the detector tune precision/recall per surface instead of guessing thresholds.
 
 ## Unknowns
 
