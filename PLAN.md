@@ -6,6 +6,10 @@ Automatically catch likely UX bugs in AgentCollect from PostHog session replays 
 
 I would not start with a generic "rage click = bug" alert. PostHog signals are clues, not proof. The detector should compare real user friction against expected AgentCollect behavior, then produce a short evidence summary a human can check quickly.
 
+The first question is: is this actually broken, or is the product behaving as intended? A declined card with a visible payment error may be correct behavior. A dead "Need help?" link after that error, or repeated clicks with no explanation, is the bug candidate. The test is: did the user get a visible reason or reach a terminal state?
+
+In debt collection the stakes are not only conversion. A debtor who cannot submit a dispute may be blocked from contesting a debt they should not owe, so debtor dispute and payment failures deserve the strictest severity.
+
 ## Product Surfaces
 
 I would separate the product into surfaces first, because the same replay signal means different things in different places:
@@ -14,8 +18,6 @@ I would separate the product into surfaces first, because the same replay signal
 - **Debtor dispute page** — high severity when a user cannot submit a dispute, cannot understand why submission is blocked, or abandons after trying.
 - **Client case management** — medium to high severity when a client action appears to work but the case state does not change.
 - **Client reports/imports** — medium severity unless it blocks recovery work, hides critical reporting, or breaks imports.
-
-Instead of hardcoding for known issues, the detector should look for a generic pattern: friction without resolution. For example, if a user repeatedly clicks a submit button and abandons the page, I would not blindly flag a rage click. I would check whether the session ever reached the expected success state, such as `dispute_submitted`, or showed a clear reason why it could not.
 
 ## Signals I Would Start From
 
@@ -46,34 +48,30 @@ The hard part is deciding whether the behavior is actually broken or intended. I
 
 The core rule:
 
-> suspicious behavior + missing expected state change + repeated pattern across sessions = likely UX bug.
+> friction signal + missing expected state change = bug candidate.
 
-There is one important discriminator: an expected failure with a clear explanation is not the same as broken UX. A declined card with a visible payment error may be the product working correctly. A dead help link after that error, or repeated clicks with no explanation, is the bug candidate. So I would lower confidence when the session shows a handled error or validation message, and raise confidence when the product gives no visible reason, no terminal event, and no state change.
+Recurrence across sessions raises confidence and severity, but it should not be a gate. One session is enough to flag when the failure is catastrophic, such as a 404 on a critical link or an unhandled exception during an import.
 
 ## Detection Approach
 
+This is the direction I would build, not a finished spec. Every step depends on the answers below, especially which semantic events and backend state transitions actually exist.
+
 1. **Normalize sessions by surface and persona.** Split debtor payment, debtor dispute, client case management, and client reports/imports.
-2. **Extract interaction windows.** Look at the 30-90 seconds around important actions: pay, confirm payment, submit dispute, update case, upload/process import, export report.
-3. **Score friction signals.** Add weight for repeated clicks, rage clicks, dead clicks, disabled-control clicks, long pauses, errors, loops, and abandonment after interaction.
-4. **Check expected state change.** Look for route changes, visible UI state changes, semantic events, or backend state transitions that should follow the action.
-5. **Compare with successful sessions.** If healthy sessions show a clear next state and suspicious sessions do not, confidence increases.
-6. **Cluster repeated patterns.** One odd session is a clue; repeated similar friction across users or accounts is a product bug candidate.
-7. **Emit a finding, not a fix.** The detector should flag likely broken UX with a short evidence summary a human can check in under a minute.
+2. **Extract important interaction windows.** Look at the 30-90 seconds around pay, submit dispute, update case, import, or export actions.
+3. **Score friction plus outcome.** Combine repeated clicks, inferred dead clicks, errors, pauses, loops, or abandonment with whether the expected route, event, UI state, or backend state happened.
+4. **Compare with healthy sessions.** If successful sessions show a clear next state and suspicious sessions do not, confidence increases.
+5. **Cluster repeated patterns.** Repeated similar friction becomes a stronger product bug candidate; single catastrophic failures still get flagged.
 
 ## Finding Output
 
 Each finding should be small enough for a product engineer to inspect quickly:
 
 - affected surface
-- suspected UX bug
 - severity
 - signal or signals that fired
-- short event sequence
-- replay links
-- expected behavior that appears missing
-- whether the failure looked handled or silent
+- one-line reason
+- short event sequence and replay link
 - confidence
-- suggested next human check
 
 Example output:
 
@@ -85,29 +83,16 @@ Reason: Users click "Reply / Submit dispute" five times, no submit event or vali
 Expected behavior to verify: submit should be enabled after required text, or the page should show why it is blocked.
 ```
 
-## Severity
-
-I would rank severity by product and business impact:
-
-- **High:** blocks debtor payment, blocks dispute submission, sends user to a broken page, or creates no visible result after a critical action.
-- **Medium:** blocks client case work, imports, exports, or reporting needed for recovery operations.
-- **Low:** confusing interaction where users eventually succeed, or isolated friction without repeated evidence.
-
-This avoids treating every rage click equally.
-
-## AI Use
-
-I would use AI lightly, after reducing and masking the data. AI can help summarize event sequences, cluster similar friction patterns, and draft a plain-English finding. It should not see raw replay video or debtor PII, and it should not decide alone whether something is broken.
-
-The final decision should be grounded in expected behavior and evidence from events, route changes, state changes, and repeated replay patterns.
+Severity should follow business risk, not click volume. Blocking payment or dispute submission is high severity. Blocking case work, imports, or reports is medium to high depending on operational impact. Confusing friction where users eventually succeed is lower severity unless it repeats heavily.
 
 ## Privacy
 
 Debtor payment and dispute sessions can include sensitive data, including invoice IDs, payment context, and debt-collection details. Client dashboard sessions are still sensitive business data, but debtor pages should get the strictest handling. Before using AI or storing findings, I would:
 
 - mask names, emails, phone numbers, invoice numbers, account identifiers, payment details, and typed text
+- tokenize route parameters too, because paths like `/pay/INV-90011` or `/dispute/INV-88213` can expose invoice IDs
 - avoid sending raw replay video or screenshots to a third-party LLM
-- use masked event summaries for AI-assisted clustering
+- use only masked event summaries for AI-assisted clustering or wording
 - keep replay access limited to the team that needs it
 - retain only the minimum evidence needed to debug the issue
 
@@ -133,10 +118,10 @@ Debtor payment and dispute sessions can include sensitive data, including invoic
    - Default assumption if unanswered: treat all debtor replay text and screenshots as sensitive and use event summaries only.
    - What changes if answered: if masking is already strong, more replay context can be used internally; if not, the first work item is privacy hardening.
 
-5. **Which surfaces are most costly when they break?**
-   - Why it matters: the same signal should not have the same severity everywhere.
-   - Default assumption if unanswered: debtor payment and dispute flows are highest risk, then client case management, then reports/imports.
-   - What changes if answered: alert thresholds and escalation paths can match the real business priority.
+5. **What is the false-positive tolerance, and who acts on a flag?**
+   - Why it matters: a replay detector dies from alert fatigue if it flags every noisy session.
+   - Default assumption if unanswered: tune for high precision, and only flag when a friction signal and missing expected state line up.
+   - What changes if answered: if a human triages a daily digest, thresholds can be broader; if it pages engineers, thresholds must be stricter.
 
 ## Unknowns
 
@@ -147,7 +132,7 @@ Debtor payment and dispute sessions can include sensitive data, including invoic
 
 ## Why Not Playwright First?
 
-I would not start with Playwright clicking every button. Synthetic testing only catches bugs we already know to write tests for. Playwright is useful after a replay pattern confirms a new bug, because the fix can then become a regression test. Passive replay analysis is for catching the unknowns.
+I would not start with Playwright clicking every button. Synthetic testing catches bugs we already know to test for; replay analysis is for finding the unknowns. After a replay pattern confirms a new bug, I would turn it into a Playwright regression test.
 
 ## Why This Should Generalize
 
