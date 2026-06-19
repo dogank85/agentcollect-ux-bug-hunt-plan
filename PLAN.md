@@ -21,21 +21,15 @@ I would separate the product into surfaces first, because the same replay signal
 
 ## Signals I Would Start From
 
-I would start with general friction signals that can catch bugs I did not predict:
+I would start with general friction signals, chosen so they catch bugs I did not predict. None of them names a specific button or page:
 
-- repeated clicks on the same element
-- rage clicks
-- dead clicks inferred from a click with no following route change, UI change, or state event
-- clicking a disabled control repeatedly
-- action click followed by no route change, UI change, semantic event, or backend state change
-- page leave shortly after an important action attempt
-- long pause after a click
-- repeated back-and-forth navigation
-- form validation loops
-- 404 or blank page after navigation
-- exception after interaction, when available
+- **Rage / repeated clicks**, including repeated clicks on a disabled control that looks live but is not.
+- **Dead interaction**, meaning an action click with no following route change, UI change, semantic event, or backend state change.
+- **Abandonment after intent**, such as page leave, long pause, validation loop, or back-and-forth navigation shortly after an important action attempt.
+- **Error or blank state after navigation**, such as a 404, broken page, or empty render where content was expected.
+- **Exception after interaction**, when it is captured.
 
-I would not rely only on `$exception` or `$dead_click`, because those are often incomplete in real replay data. Autocaptured clicks, rage clicks, inferred dead clicks, page leaves, route changes, and conversion/state events are more important.
+I would not lean on `$exception` or `$dead_click` alone, because those are often incomplete in real replay data. Autocaptured clicks, rage clicks, inferred dead interactions, page leaves, and route/state events carry more weight.
 
 ## Expected-Behavior Ground Truth
 
@@ -51,6 +45,8 @@ The core rule:
 > friction signal + missing expected state change = bug candidate.
 
 Recurrence across sessions raises confidence and severity, but it should not be a gate. One session is enough to flag when the failure is catastrophic, such as a 404 on a critical link or an unhandled exception during an import.
+
+Abandonment alone is not a bug. A client who opens a case, reads it, and leaves has no conversion event, but nothing broke. I would only flag when abandonment or retry coincides with a friction signal and a missing expected state change.
 
 ## Detection Approach
 
@@ -89,6 +85,7 @@ Severity should follow business risk, not click volume. Blocking payment or disp
 
 Debtor payment and dispute sessions can include sensitive data, including invoice IDs, payment context, and debt-collection details. Client dashboard sessions are still sensitive business data, but debtor pages should get the strictest handling. Before using AI or storing findings, I would:
 
+- mask at capture time where possible, so sensitive inputs are not recorded by PostHog in the first place
 - mask names, emails, phone numbers, invoice numbers, account identifiers, payment details, and typed text
 - tokenize route parameters too, because paths like `/pay/INV-90011` or `/dispute/INV-88213` can expose invoice IDs
 - avoid sending raw replay video or screenshots to a third-party LLM
@@ -108,15 +105,15 @@ Debtor payment and dispute sessions can include sensitive data, including invoic
    - Default assumption if unanswered: use autocapture, rage clicks, page views, page leaves, and available route/status metadata.
    - What changes if answered: with semantic events, I would build stronger action-to-outcome checks for payment, dispute, case update, import, and report/export flows.
 
-3. **What counts as conversion or success for each surface?**
-   - Why it matters: abandonment is only meaningful if I know what success should have looked like.
+3. **What is the success event or terminal state for each surface?**
+   - Why it matters: abandonment is only meaningful if I know the exact state that should have followed the action.
    - Default assumption if unanswered: payment success page, dispute submitted page/event, case updated event, import processed event, report exported event.
    - What changes if answered: severity and confidence can be tied to business impact rather than generic session friction.
 
-4. **What replay fields are masked today?**
-   - Why it matters: debtor replays can contain PII or payment-sensitive data.
-   - Default assumption if unanswered: treat all debtor replay text and screenshots as sensitive and use event summaries only.
-   - What changes if answered: if masking is already strong, more replay context can be used internally; if not, the first work item is privacy hardening.
+4. **Can backend state transitions be joined safely to PostHog sessions?**
+   - Why it matters: the strongest signal is not the click itself, but whether the expected state change happened afterward.
+   - Default assumption if unanswered: use route changes, semantic events, and successful-session baselines as proxies.
+   - What changes if answered: if safe joining is available, confidence improves; if not, findings need clearer uncertainty labels.
 
 5. **What is the false-positive tolerance, and who acts on a flag?**
    - Why it matters: a replay detector dies from alert fatigue if it flags every noisy session.
@@ -126,13 +123,12 @@ Debtor payment and dispute sessions can include sensitive data, including invoic
 ## Unknowns
 
 - Whether semantic events exist for every critical action, or whether some flows only have autocapture.
-- Whether backend state transitions can be joined safely to PostHog sessions.
 - How much replay data is sampled, and whether low-volume surfaces need lower-confidence handling.
 - How to build a healthy baseline for a new surface before many successful sessions exist.
 
 ## Why Not Playwright First?
 
-I would not start with Playwright clicking every button. Synthetic testing catches bugs we already know to test for; replay analysis is for finding the unknowns. After a replay pattern confirms a new bug, I would turn it into a Playwright regression test.
+I would not start with Playwright clicking every button. Synthetic tests only catch bugs we already knew to write a test for; replay analysis finds the unknowns. After replay confirms one, that becomes a Playwright regression test so it does not come back.
 
 ## Why This Should Generalize
 
