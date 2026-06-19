@@ -4,7 +4,7 @@
 
 Automatically catch likely UX bugs in AgentCollect from PostHog session replays before a debtor or client reports them.
 
-I would not start with a generic "rage click = bug" alert. PostHog signals are clues, not proof. The detector should compare real user friction against expected AgentCollect behavior, then produce a small evidence packet for human review.
+I would not start with a generic "rage click = bug" alert. PostHog signals are clues, not proof. The detector should compare real user friction against expected AgentCollect behavior, then produce a short evidence summary a human can check quickly.
 
 ## Product Surfaces
 
@@ -15,7 +15,7 @@ I would separate the product into surfaces first, because the same replay signal
 - **Client case management** — medium to high severity when a client action appears to work but the case state does not change.
 - **Client reports/imports** — medium severity unless it blocks recovery work, hides critical reporting, or breaks imports.
 
-The anchor bug I would plan around is a debtor dispute flow: the user reaches `Reply / Submit dispute`, clicks repeatedly, gets no visible response or explanation, and leaves. That is only a bug if the expected behavior says the debtor should be able to submit, should see validation, or should see a clear reason why the button is disabled.
+Instead of hardcoding for known issues, the detector should look for a generic pattern: friction without resolution. For example, if a user repeatedly clicks a submit button and abandons the page, I would not blindly flag a rage click. I would check whether the session ever reached the expected success state, such as `dispute_submitted`, or showed a clear reason why it could not.
 
 ## Signals I Would Start From
 
@@ -23,7 +23,7 @@ I would start with general friction signals that can catch bugs I did not predic
 
 - repeated clicks on the same element
 - rage clicks
-- dead clicks
+- dead clicks inferred from a click with no following route change, UI change, or state event
 - clicking a disabled control repeatedly
 - action click followed by no route change, UI change, semantic event, or backend state change
 - page leave shortly after an important action attempt
@@ -33,13 +33,12 @@ I would start with general friction signals that can catch bugs I did not predic
 - 404 or blank page after navigation
 - exception after interaction, when available
 
-I would not rely only on `$exception` or `$dead_click`, because those are often incomplete in real replay data. Autocaptured clicks, rage clicks, page leaves, route changes, and conversion/state events are more important.
+I would not rely only on `$exception` or `$dead_click`, because those are often incomplete in real replay data. Autocaptured clicks, rage clicks, inferred dead clicks, page leaves, route changes, and conversion/state events are more important.
 
 ## Expected-Behavior Ground Truth
 
-The hard part is deciding whether the behavior is actually broken or intended. I would check each suspicious replay against expected behavior from:
+The hard part is deciding whether the behavior is actually broken or intended. I would use product specs or design notes to define the critical actions and expected outcomes, but the automated detector should mainly infer ground truth from:
 
-- product specs or design notes
 - frontend route/action definitions
 - semantic PostHog events such as `payment_started`, `payment_succeeded`, `dispute_submitted`, `case_updated`, `report_exported`
 - backend state transitions such as payment created, dispute submitted, case status changed, import processed, report exported
@@ -49,7 +48,7 @@ The core rule:
 
 > suspicious behavior + missing expected state change + repeated pattern across sessions = likely UX bug.
 
-Example: five clicks on `Reply / Submit dispute` is not automatically a bug. It becomes a strong bug signal if no submit event fires, no validation appears, no state changes, and similar sessions abandon.
+There is one important discriminator: an expected failure with a clear explanation is not the same as broken UX. A declined card with a visible payment error may be the product working correctly. A dead help link after that error, or repeated clicks with no explanation, is the bug candidate. So I would lower confidence when the session shows a handled error or validation message, and raise confidence when the product gives no visible reason, no terminal event, and no state change.
 
 ## Detection Approach
 
@@ -59,7 +58,7 @@ Example: five clicks on `Reply / Submit dispute` is not automatically a bug. It 
 4. **Check expected state change.** Look for route changes, visible UI state changes, semantic events, or backend state transitions that should follow the action.
 5. **Compare with successful sessions.** If healthy sessions show a clear next state and suspicious sessions do not, confidence increases.
 6. **Cluster repeated patterns.** One odd session is a clue; repeated similar friction across users or accounts is a product bug candidate.
-7. **Emit a finding, not a fix.** The detector should flag likely broken UX with evidence and a suggested human check.
+7. **Emit a finding, not a fix.** The detector should flag likely broken UX with a short evidence summary a human can check in under a minute.
 
 ## Finding Output
 
@@ -72,6 +71,7 @@ Each finding should be small enough for a product engineer to inspect quickly:
 - short event sequence
 - replay links
 - expected behavior that appears missing
+- whether the failure looked handled or silent
 - confidence
 - suggested next human check
 
@@ -103,7 +103,7 @@ The final decision should be grounded in expected behavior and evidence from eve
 
 ## Privacy
 
-Debtor payment and dispute sessions can include sensitive data. Before using AI or storing findings, I would:
+Debtor payment and dispute sessions can include sensitive data, including invoice IDs, payment context, and debt-collection details. Client dashboard sessions are still sensitive business data, but debtor pages should get the strictest handling. Before using AI or storing findings, I would:
 
 - mask names, emails, phone numbers, invoice numbers, account identifiers, payment details, and typed text
 - avoid sending raw replay video or screenshots to a third-party LLM
@@ -138,16 +138,17 @@ Debtor payment and dispute sessions can include sensitive data. Before using AI 
    - Default assumption if unanswered: debtor payment and dispute flows are highest risk, then client case management, then reports/imports.
    - What changes if answered: alert thresholds and escalation paths can match the real business priority.
 
-## What I Would Not Do First
+## Unknowns
 
-- I would not build a checklist of known bugs only.
-- I would not trust rage clicks alone.
-- I would not send raw debtor replays to an external LLM.
-- I would not start with Playwright clicking every button. Playwright is useful after a replay pattern confirms a bug, because the fix can become a regression test.
-- I would not auto-create product tickets without a human-readable evidence packet.
+- Whether semantic events exist for every critical action, or whether some flows only have autocapture.
+- Whether backend state transitions can be joined safely to PostHog sessions.
+- How much replay data is sampled, and whether low-volume surfaces need lower-confidence handling.
+- How to build a healthy baseline for a new surface before many successful sessions exist.
+
+## Why Not Playwright First?
+
+I would not start with Playwright clicking every button. Synthetic testing only catches bugs we already know to write tests for. Playwright is useful after a replay pattern confirms a new bug, because the fix can then become a regression test. Passive replay analysis is for catching the unknowns.
 
 ## Why This Should Generalize
 
-The detector is based on behavior patterns and missing expected outcomes, not hardcoded button names. It can catch a broken report link, a disabled dispute submit button, a payment page that never advances, an import flow that throws after processing, or an export button that looks clickable but never produces a file.
-
-The common shape is the same: the user tries to do something important, the product does not produce the expected next state, the user repeats or abandons, and the pattern appears across sessions.
+Every bug I want to catch has the same shape, regardless of which button or page: a user signals intent, the expected next state never appears, the user retries or abandons, and the pattern recurs across sessions. The detector keys on that shape, not on hardcoded element names, so a broken export, a dead help link, a stalled import, or a payment that never advances all surface the same way.
